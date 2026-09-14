@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { supabase, getChallenges } from '../lib/supabase'
 import { useSession } from '../components/SessionContext'
+import { esDesafioActivo, tieneDesafioActivo } from '../lib/desafios'
 
 function ini(n, a) { return ((n?.[0] || '') + (a?.[0] || '')).toUpperCase() }
 
@@ -107,18 +108,13 @@ export default function JugadorPerfil() {
       setFreeze(fz || null)
       setRanking(rk || [])
       // El reloj se pausa por tener un desafío pending/accepted (mismo criterio del cron).
-      setPausedByChallenge(ch.some(c =>
-        (c.challenger_id === id || c.challenged_id === id) &&
-        (c.status === 'pending' || c.status === 'accepted')
-      ))
+      setPausedByChallenge(tieneDesafioActivo(ch, id))
       const mine = ch.filter(c =>
         (c.challenger_id === id || c.challenged_id === id) && c.status === 'completed'
       ).sort((a, b) => new Date(b.created_at) - new Date(a.created_at))
       setHistory(mine)
       const active = ch.find(c =>
-        (c.challenger_id === id || c.challenged_id === id) &&
-        (c.status === 'pending' || c.status === 'accepted' ||
-         (c.status === 'completed' && c.ranking_applied === false))
+        (c.challenger_id === id || c.challenged_id === id) && esDesafioActivo(c)
       )
       setActiveChallenge(active || null)
     } finally { setLoading(false) }

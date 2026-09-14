@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { getPlayers, getChallenges, supabase } from '../lib/supabase'
 import { notifyChallengeSent } from '../lib/notify'
+import { tieneDesafioActivo } from '../lib/desafios'
 import { useSession } from '../components/SessionContext'
 
 function ini(n, a) { return ((n?.[0] || '') + (a?.[0] || '')).toUpperCase() }
@@ -65,11 +66,8 @@ export default function Ranking() {
       setV2cfg(cfg2)
       setFreeze(fz || null)
       setPlayers(pl)
-      const active = ch.some(c =>
-        (c.challenger_id === player?.id || c.challenged_id === player?.id) &&
-        (c.status === 'pending' || c.status === 'accepted' ||
-         (c.status === 'completed' && c.ranking_applied === false))
-      )
+      // Mismo criterio que crear_desafio: pending | accepted (mig 033)
+      const active = tieneDesafioActivo(ch, player?.id)
       setChallenges(ch)
       setHasActive(active)
       // Calcular wins/losses desde historial
@@ -175,11 +173,7 @@ export default function Ranking() {
           const isMe = p.id === player?.id
           const numColor = p.posicion <= 3 ? '#D85A30' : '#888'
           const inact = playerInactivity(p)
-          const targetHasActive = challenges.some(c =>
-            (c.challenger_id === p.id || c.challenged_id === p.id) &&
-            (c.status === 'pending' || c.status === 'accepted' ||
-             (c.status === 'completed' && c.ranking_applied === false))
-          )
+          const targetHasActive = tieneDesafioActivo(challenges, p.id)
           // Estar lesionado NO impide desafiar: crear el desafío te reactiva (lo hace la RPC).
           const inRange = elegibles.has(p.id)
           const canChallenge = !isMe && inRange && !p.lesionado && !hasActive && !targetHasActive
