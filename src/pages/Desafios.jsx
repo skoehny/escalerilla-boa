@@ -13,6 +13,7 @@ import { notifyChallengeAccepted, notifyChallengeRejected, notifyChallengeExpire
 import { useSession } from '../components/SessionContext'
 import SetsInput, { emptySets } from '../components/SetsInput'
 import { validarMarcador, setsPayload, FORMATOS } from '../lib/formato'
+import { esDesafioActivo, jugadoEstaSemana } from '../lib/desafios'
 
 const HOURS = []
 for (let h = 7; h < 22; h++) {
@@ -48,16 +49,18 @@ export default function Desafios() {
   const [cancelOther, setCancelOther] = useState('')
   const [v2cfg, setV2cfg] = useState(null)
   const [freeze, setFreeze] = useState(null)
+  const [weekCfg, setWeekCfg] = useState(null)   // weekly_config.fecha_inicio → "Jugados esta semana"
 
   useEffect(() => { load() }, [])
 
   async function load() {
     try {
-      const [data, co, { data: cfg }, { data: fz }] = await Promise.all([getChallenges(), getCourts(), supabase.from('v2_config').select('*').eq('id', 1).single(), supabase.from('reloj_freeze_log').select('*').is('descongelado_en', null).maybeSingle()])
+      const [data, co, { data: cfg }, { data: fz }, { data: wk }] = await Promise.all([getChallenges(), getCourts(), supabase.from('v2_config').select('*').eq('id', 1).single(), supabase.from('reloj_freeze_log').select('*').is('descongelado_en', null).maybeSingle(), supabase.from('weekly_config').select('fecha_inicio').eq('id', 1).single()])
       setChallenges(data)
       setCourts(co)
       setV2cfg(cfg)
       setFreeze(fz || null)
+      setWeekCfg(wk || null)
     } finally { setLoading(false) }
   }
 
@@ -179,12 +182,12 @@ export default function Desafios() {
 
   const received = challenges.filter(c => c.challenged_id === player?.id && c.status === 'pending')
   const myActive = challenges.find(c =>
-    (c.challenger_id === player?.id || c.challenged_id === player?.id) &&
-    (c.status === 'pending' || c.status === 'accepted')
+    (c.challenger_id === player?.id || c.challenged_id === player?.id) && esDesafioActivo(c)
   )
   const mySent = challenges.filter(c => c.challenger_id === player?.id && c.status === 'pending')
-  const allActive = challenges.filter(c => c.status === 'pending' || c.status === 'accepted')
-  const playedThisWeek = challenges.filter(c => c.status === 'completed' && c.ranking_applied === false)
+  const allActive = challenges.filter(esDesafioActivo)
+  // Aplicados desde el inicio de la semana (applied_at, como foto_jueves); la etiqueta muestra slot_day
+  const playedThisWeek = challenges.filter(c => jugadoEstaSemana(c, weekCfg?.fecha_inicio))
   // WO sin slot: desafío activo sin cancha reservada (lo puede marcar cualquiera de los dos)
   const woSinSlot = (c) => (c.status === 'pending' || c.status === 'accepted') && !(c.slot_day && c.slot_court && c.slot_hour)
   // WO por cancelación tardía: cancelado con slot, tardío, donde soy el afectado (no cancelé yo)

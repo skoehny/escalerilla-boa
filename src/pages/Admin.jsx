@@ -4,6 +4,7 @@ import { useSession } from '../components/SessionContext'
 import { notifyReminder, notifyChallengeExpired, notifyPaymentConfirmed, notifyResult } from '../lib/notify'
 import SetsInput, { emptySets, setsFromChallenge } from '../components/SetsInput'
 import { validarMarcador, setsPayload, FORMATOS } from '../lib/formato'
+import { tieneDesafioActivo, esResultadoSinAplicar, jugadoEstaSemana } from '../lib/desafios'
 
 
 function courtDot(courtId) {
@@ -410,8 +411,8 @@ Usa tu número de WhatsApp para registrarte y completar tu perfil.`
     const cd = players.find(p => p.id === m.challenged_id)
     if (ch?.lesionado) { ntf(`${ch.nombre} está lesionado.`, 'err'); return }
     if (cd?.lesionado) { ntf(`${cd.nombre} está lesionado.`, 'err'); return }
-    const chBusy = challenges.some(c => (c.challenger_id === m.challenger_id || c.challenged_id === m.challenger_id) && (c.status === 'pending' || c.status === 'accepted' || (c.status === 'completed' && !c.ranking_applied)))
-    const cdBusy = challenges.some(c => (c.challenger_id === m.challenged_id || c.challenged_id === m.challenged_id) && (c.status === 'pending' || c.status === 'accepted' || (c.status === 'completed' && !c.ranking_applied)))
+    const chBusy = tieneDesafioActivo(challenges, m.challenger_id)
+    const cdBusy = tieneDesafioActivo(challenges, m.challenged_id)
     if (chBusy) { ntf(`${ch?.nombre} ya tiene un desafío esta semana.`, 'err'); return }
     if (cdBusy) { ntf(`${cd?.nombre} ya tiene un desafío esta semana.`, 'err'); return }
     if (ch && cd && ch.posicion && cd.posicion && ch.posicion <= cd.posicion) {
@@ -522,21 +523,33 @@ Usa tu número de WhatsApp para registrarte y completar tu perfil.`
   }
 
   // ── Historial ─────────────────────────────────────────────
+  // Registro de un partido pasado. La RPC lo inserta YA CERRADO (aplicado y validado,
+  // applied_at = fecha del partido) y NO mueve ranking ni relojes (mig 033).
   async function addHistorial() {
     const h = historialModal
-    if (!h.challenger_id || !h.challenged_id || !h.score_a || !h.score_b) { ntf('Completa todos los campos', 'err'); return }
-    await supabase.from('challenges').insert({
-      challenger_id: h.challenger_id, challenged_id: h.challenged_id,
-      status: 'completed', score_a: parseInt(h.score_a), score_b: parseInt(h.score_b),
-      ganador: parseInt(h.score_a) > parseInt(h.score_b) ? 'challenger' : 'challenged',
-      slot_court: h.court || null,
-      slot_day: h.date || null,
-      created_at: h.date ? new Date(h.date + 'T12:00:00').toISOString() : new Date().toISOString(),
-      pago_confirmado: true,
-    })
-    setHistorialModal(null)
-    ntf('Partido histórico agregado.')
-    load()
+    const fail = (msg) => setHistorialModal(m => ({ ...m, error: msg }))
+    if (!h.challenger_id || !h.challenged_id) return fail('Selecciona ambos jugadores.')
+    if (h.challenger_id === h.challenged_id) return fail('Un jugador no puede jugar contra sí mismo.')
+    if (!h.date) return fail('Indica la fecha del partido.')
+    const formato = v2cfg?.formato_partido || 'set9'
+    const sets = setsPayload(formato, h.sets)
+    if (sets.some(s => isNaN(s.a) || isNaN(s.b))) return fail('Completa el marcador.')
+    const empate = sets.find(s => s.a === s.b)
+    if (empate) return fail(`Marcador empatado (${empate.a}-${empate.b}): un partido no puede terminar empatado.`)
+    const v = await validarMarcador(formato, h.sets)
+    if (!v.ok) return fail(v.error || 'Marcador inválido.')
+    try {
+      const { error } = await supabase.rpc('admin_registrar_historico', {
+        p_challenger: h.challenger_id, p_challenged: h.challenged_id,
+        p_ganador: v.ganador === 'a' ? 'challenger' : 'challenged',
+        p_sets: sets, p_fecha: h.date, p_admin: sessionPlayer.id,
+        p_court: h.court || null, p_hora: null,
+      })
+      if (error) throw error
+      setHistorialModal(null)
+      ntf('Partido histórico registrado (sin efecto en ranking ni reloj).')
+      load()
+    } catch (err) { fail(err.message || 'No se pudo registrar el partido.') }
   }
 
   async function sendReminder() {
@@ -551,6 +564,7 @@ Usa tu número de WhatsApp para registrarte y completar tu perfil.`
   const acceptedChallenges = challenges.filter(c => c.status === 'accepted')
   const pendingChallenges = challenges.filter(c => c.status === 'pending')
   const completedChallenges = challenges.filter(c => c.status === 'completed')
+  const sinAplicar = challenges.filter(esResultadoSinAplicar)   // red de seguridad (mig 033)
   const pinResetRequests = players.filter(p => p.pin_reset_solicitado)
 
   if (loading) return <p style={{ color: '#888', fontSize: 13, padding: 24 }}>Cargando...</p>
@@ -560,6 +574,21 @@ Usa tu número de WhatsApp para registrarte y completar tu perfil.`
   return (
     <div>
       {notif && <div className={`notif notif-${notif.type}`}><i className={`ti ti-${notif.type === 'ok' ? 'check' : 'alert-triangle'}`} aria-hidden="true" /> {notif.msg}</div>}
+
+      {/* Resultados anotados que nunca llegaron al ranking: solo visibilidad, para investigar */}
+      {sinAplicar.length > 0 && (
+        <div className="notif notif-err" style={{ marginBottom: 10 }}>
+          {sinAplicar.map(c => {
+            const ch = c.challenger || players.find(p => p.id === c.challenger_id)
+            const cd = c.challenged || players.find(p => p.id === c.challenged_id)
+            return (
+              <div key={c.id}>
+                <i className="ti ti-alert-triangle" aria-hidden="true" /> Resultado sin aplicar: {ch?.nombre} {ch?.apellido} vs {cd?.nombre} {cd?.apellido}, {c.slot_day ? fmtDate(c.slot_day) : fmtFreezeDate(c.created_at)}
+              </div>
+            )
+          })}
+        </div>
+      )}
 
       {/* Tabs */}
       <div style={{ display: 'flex', gap: 0, marginBottom: 14, borderBottom: '0.5px solid #e0dfd8', overflowX: 'auto' }}>
@@ -612,7 +641,7 @@ Usa tu número de WhatsApp para registrarte y completar tu perfil.`
                 <i className="ti ti-user-plus" style={{ verticalAlign: -2, marginRight: 6 }} aria-hidden="true" />Agregar jugador
               </button>
               <button style={{ gridColumn: '1 / -1', background: '#f3f2ed', border: '1px solid #d8d7d0', color: '#555', borderRadius: 10, padding: '14px 8px', fontSize: 14, fontWeight: 500, cursor: 'pointer', fontFamily: 'inherit' }}
-                onClick={() => setHistorialModal({ challenger_id: '', challenged_id: '', score_a: '', score_b: '', court: '', date: '' })}>
+                onClick={() => setHistorialModal({ challenger_id: '', challenged_id: '', sets: emptySets(), court: '', date: '', error: '' })}>
                 <i className="ti ti-history" style={{ verticalAlign: -2, marginRight: 6 }} aria-hidden="true" />Agregar historial
               </button>
             </div>
@@ -630,7 +659,7 @@ Usa tu número de WhatsApp para registrarte y completar tu perfil.`
                 onClick={() => {
                   const pending = challenges.filter(c => c.status === 'pending')
                   const active = challenges.filter(c => c.status === 'accepted')
-                  const completed = challenges.filter(c => c.status === 'completed' && c.ranking_applied === false)
+                  const completed = challenges.filter(c => jugadoEstaSemana(c, weekCfg?.fecha_inicio))
                   const nm = p => `${p?.nombre || ''} ${p?.apellido || ''}`.trim()
                   let msg = '*Escalerilla 🎾 — Semana activa*\n\n'
                   // Freeze solapado con la semana (si lo hubo)
@@ -1359,22 +1388,26 @@ Usa tu número de WhatsApp para registrarte y completar tu perfil.`
         <div className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) setHistorialModal(null) }}>
           <div className="modal">
             <h3>Agregar partido histórico</h3>
-            <p style={{ fontSize: 12, color: '#888', marginBottom: 12 }}>Solo informativo — no mueve el ranking</p>
+            <p style={{ fontSize: 12, color: '#888', marginBottom: 12 }}>Solo registro — no mueve el ranking ni el reloj de inactividad. Si hace falta, usa Ajustar posición / reloj con motivo.</p>
+            {historialModal.error && <div className="notif notif-err" style={{ marginBottom: 10 }}>{historialModal.error}</div>}
             <div className="form-row"><label>Jugador A</label>
-              <select value={historialModal.challenger_id} onChange={e => setHistorialModal(m => ({ ...m, challenger_id: e.target.value }))}>
+              <select value={historialModal.challenger_id} onChange={e => setHistorialModal(m => ({ ...m, challenger_id: e.target.value, error: '' }))}>
                 <option value="">Seleccionar...</option>
                 {players.map(p => <option key={p.id} value={p.id}>{p.nombre} {p.apellido}</option>)}
               </select>
             </div>
             <div className="form-row"><label>Jugador B</label>
-              <select value={historialModal.challenged_id} onChange={e => setHistorialModal(m => ({ ...m, challenged_id: e.target.value }))}>
+              <select value={historialModal.challenged_id} onChange={e => setHistorialModal(m => ({ ...m, challenged_id: e.target.value, error: '' }))}>
                 <option value="">Seleccionar...</option>
                 {players.map(p => <option key={p.id} value={p.id}>{p.nombre} {p.apellido}</option>)}
               </select>
             </div>
-            <div style={{ display: 'flex', gap: 8 }}>
-              <div className="form-row" style={{ flex: 1 }}><label>Games A</label><input type="number" min="0" max="9" value={historialModal.score_a} onChange={e => setHistorialModal(m => ({ ...m, score_a: e.target.value }))} /></div>
-              <div className="form-row" style={{ flex: 1 }}><label>Games B</label><input type="number" min="0" max="9" value={historialModal.score_b} onChange={e => setHistorialModal(m => ({ ...m, score_b: e.target.value }))} /></div>
+            <div className="form-row">
+              <label>Marcador · {FORMATOS[v2cfg?.formato_partido || 'set9']?.label}</label>
+              <SetsInput formato={v2cfg?.formato_partido || 'set9'} sets={historialModal.sets}
+                setSets={(next) => setHistorialModal(m => ({ ...m, sets: next, error: '' }))}
+                nameA={players.find(p => p.id === historialModal.challenger_id)?.nombre || 'Jugador A'}
+                nameB={players.find(p => p.id === historialModal.challenged_id)?.nombre || 'Jugador B'} />
             </div>
             <div className="form-row"><label>Cancha</label>
               <select value={historialModal.court} onChange={e => setHistorialModal(m => ({ ...m, court: e.target.value }))}>
@@ -1383,7 +1416,7 @@ Usa tu número de WhatsApp para registrarte y completar tu perfil.`
               </select>
               {(() => { const court = historialModal.court; if (!court) return null; const isHard = court === 'c3'; return (<span style={{ fontSize: 11, color: '#888', display: 'flex', alignItems: 'center', gap: 4, marginTop: 4 }}><span style={{ display: 'inline-block', width: 8, height: 8, borderRadius: '50%', background: isHard ? '#60B8E0' : '#E8712A' }} />{isHard ? 'Cancha dura' : 'Arcilla'}</span>) })()}
             </div>
-            <div className="form-row"><label>Fecha</label><input type="date" value={historialModal.date} onChange={e => setHistorialModal(m => ({ ...m, date: e.target.value }))} /></div>
+            <div className="form-row"><label>Fecha del partido</label><input type="date" max={new Date().toLocaleDateString('en-CA')} value={historialModal.date} onChange={e => setHistorialModal(m => ({ ...m, date: e.target.value, error: '' }))} /></div>
             <div className="modal-actions">
               <button className="btn" onClick={() => setHistorialModal(null)}>Cancelar</button>
               <button className="btn btn-accept" onClick={addHistorial}>Agregar</button>
