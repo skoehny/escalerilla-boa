@@ -256,7 +256,7 @@ export default function JugadorPerfil() {
                   <div>Último partido: <strong>{fmtDM(jugador.ultima_fecha_jugada)}</strong> ({haceTxt})</div>
                   <div>
                     Días pausados o congelados: <strong>{diasPausados}</strong>
-                    <div style={{ fontSize: 11, color: '#888', marginTop: 1 }}>(desafíos activos y congelamientos globales pausan el reloj)</div>
+                    <div style={{ fontSize: 11, color: '#888', marginTop: 1 }}>(un desafío activo pausa el reloj; si no se juega, esos días se devuelven. Los congelamientos globales no se devuelven)</div>
                   </div>
                   {diasAjusteSaneo > 0 && (
                     <div style={{ color: '#888' }}>
